@@ -1,0 +1,27 @@
+DATA RED FROM INPUT FILE 
+  4  5
+  1  1  2
+  2  2  3
+  3  3  2
+  4  3  4
+  5  2  4
+
+
+          THE INCIDENCE MATRIX OF THE GIVEN GRAPH AS FOLLOWS
+           -1  0  0  0  0
+            1 -1  1  0 -1
+            0  1 -1 -1  0
+            0  0  0  1  1
+
+          INDIVIDUAL TERMS(P-ACYCLIC SUBGRAPH) ARE AS FOLLOWS
+
+            TERM NO.    SIGN          LINK SET
+              1       1        1   2   4
+              2       1        1   5
+              3      -1        1   2   4   5
+
+         TOTAL NUMBER OF TERMS FOR (P-ACYCLIC SUBGRAPHS) =     3
+
+         THE SYMBOLIC RELIABILITY EXPRESSION OF THE GIVEN GRAPH AS FOLLOWS
+
+      RG0=Y*(X(3)*(-1+X(5)+X(2)*X(4)))

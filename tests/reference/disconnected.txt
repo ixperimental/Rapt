@@ -1,0 +1,14 @@
+DATA RED FROM INPUT FILE 
+  3  2
+  1  1  2
+  2  3  2
+
+
+          THE INCIDENCE MATRIX OF THE GIVEN GRAPH AS FOLLOWS
+           -1  0
+            1  1
+            0 -1
+
+          INDIVIDUAL TERMS(P-ACYCLIC SUBGRAPH) ARE AS FOLLOWS
+
+            TERM NO.    SIGN          LINK SET

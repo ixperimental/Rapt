@@ -1,0 +1,5 @@
+{
+    "C_Cpp.errorSquiggles":  "disabled",
+    "cmake.sourceDirectory":  "${workspaceFolder}",
+    "cmake.buildDirectory":  "${workspaceFolder}/out/verified"
+}
