@@ -243,6 +243,7 @@ std::expected<double, AnalysisError> evaluate_reliability(
     if (endpoints == 0) {
         return 0.0;
     }
+    // Both endpoints are required by every path. Factor them out before branching.
     states[1] = states[graph.nodes] = 1;
 
     // Return the first uncertain component on a path, zero for a guaranteed
@@ -285,6 +286,7 @@ std::expected<double, AnalysisError> evaluate_reliability(
         if (component == 0 || path(true) == 0) {
             return 1;
         }
+        // Condition on the same component across all paths, then restore it for sibling branches.
         const double p = states[component];
         states[component] = 1;
         const double working = self(self);
@@ -343,6 +345,8 @@ std::expected<Polynomial, AnalysisError> analyze(
         }
         return visited;
     };
+    // An arc can affect reachability only if its tail is reachable from the source
+    // and its head can reach the terminal.
     const auto from_source = reachable(forward, 0);
     const auto to_terminal = reachable(reverse, static_cast<std::size_t>(graph.nodes - 1));
     std::vector<std::size_t> relevant_links;
@@ -376,6 +380,7 @@ std::expected<Polynomial, AnalysisError> analyze(
     std::vector<std::size_t> pending;
     pending.reserve(static_cast<std::size_t>(graph.nodes));
     for (Mask state = 0; state < relevant_state_count; ++state) {
+        // A new generation marks visits without clearing the array for each subset.
         const auto generation = state + 1;
         reached[0] = generation;
         pending.clear();

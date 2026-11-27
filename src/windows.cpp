@@ -188,6 +188,7 @@ void write_numeric_result(std::ostream& output, const rapt::Graph& graph,
             std::array<bool, rapt::max_nodes + 1> used{};
             for (auto remaining = mask; remaining != 0; remaining &= remaining - 1) {
                 const auto& link = graph.links[polynomial.link_indices[std::countr_zero(remaining)]];
+                // A node shared by several links contributes only one probability factor.
                 used[link.from] = used[link.to] = true;
                 output << 'L' << link.id << " * ";
             }
@@ -701,6 +702,7 @@ private:
             SetFocus(graph_text_);
             return;
         }
+        // Commit a valid draft before changing probability rows or the cached polynomial.
         if (*edited != *graph_) {
             sync_probability_rows(*edited);
             graph_ = std::move(*edited);
@@ -780,6 +782,7 @@ private:
                 return;
             }
         }
+        // Stage both outputs first so a write failure leaves the saved pair intact.
         TemporaryFile staged_graph(*path);
         TemporaryFile staged_probabilities(sidecar);
         if (!stage_file(staged_graph, [&](auto& output) { rapt::write_graph(output, *graph_); }) ||
@@ -829,6 +832,7 @@ private:
         pending_preview_.clear();
         worker_ = std::jthread([this, probabilities = current_probabilities()](std::stop_token stop) {
             try {
+                // The symbolic result depends on topology. Compute it only when the cache is empty.
                 if (!result_) {
                     auto computed = rapt::analyze(*graph_, stop, [this](int percent) {
                         PostMessageW(window_, analysis_progress, static_cast<WPARAM>(percent), 0);
@@ -884,6 +888,7 @@ private:
             DestroyWindow(window_);
             return;
         }
+        // The completed symbolic result can be reused even if numeric evaluation was cancelled.
         if (pending_result_) {
             result_ = std::move(pending_result_);
             pending_result_.reset();
