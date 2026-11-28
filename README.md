@@ -4,7 +4,7 @@ Rapt is a Windows x64 desktop app for analyzing directed network reliability. It
 
 ## Download and run
 
-1. [Download the Windows x64 ZIP](https://github.com/ixperimental/Rapt/releases/download/v0.1.1/Rapt-v0.1.1-windows-x64-app.zip). Sign in to GitHub with an account that has access to the repository.
+1. [Download the Windows x64 ZIP](https://github.com/ixperimental/Rapt/releases/download/v1.0.0/Rapt-v1.0.0-windows-x64.zip). Sign in to GitHub with an account that has access to the repository.
 2. Extract the ZIP and double-click `Rapt.exe`. The example graph, `ex.i`, is beside it.
 
 ## Example
@@ -23,6 +23,8 @@ Use the graph that appears when Rapt starts. It has two nodes and one link: `1 â
 3. Set link 1's probability to `0` and click **Analyze** again. It should be **0**, because the graph has no other path from node 1 to node 2.
 
 All three components must work for this path to work. Rapt assumes their failures are independent: one component failing does not change the chance that another fails. That lets us multiply the three working probabilities in this example.
+
+![Rapt showing the two-node example, its probability table, and a calculated reliability of approximately 0.92169](docs/rapt-example.png)
 
 ## Buttons you'll use
 

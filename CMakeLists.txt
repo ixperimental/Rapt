@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.25)
-project(Rapt LANGUAGES CXX)
+project(Rapt VERSION 1.0.0 LANGUAGES CXX)
 
 include(CTest)
 
