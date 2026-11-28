@@ -25,6 +25,7 @@ struct Link {
 
 struct Graph {
     int nodes;
+    // Link IDs are unique and contiguous from 1. Links may be in any order.
     std::vector<Link> links;
     bool operator==(const Graph&) const = default;
 };
@@ -41,6 +42,7 @@ struct Polynomial {
     std::size_t term_count{};
     std::vector<std::size_t> link_indices;
 
+    // Expand a compact mask to positions in Graph::links.
     std::size_t original_mask(std::size_t compact_mask) const;
 };
 
@@ -49,6 +51,8 @@ using Progress = std::function<void(int)>;
 
 std::expected<Graph, std::string> read_graph(std::istream& input);
 void write_graph(std::ostream& output, const Graph& graph);
+// Use with a valid graph when no probability file was supplied.
+Probabilities default_probabilities(const Graph& graph);
 std::expected<Probabilities, std::string> read_probabilities(std::istream& input, const Graph& graph);
 void write_probabilities(std::ostream& output, const Probabilities& probabilities);
 
@@ -59,10 +63,16 @@ std::expected<double, AnalysisError> evaluate_reliability(
 std::expected<Polynomial, AnalysisError> analyze(
     const Graph& graph, std::stop_token stop = {}, const Progress& progress = {});
 
-// Use with the graph and polynomial returned by read_graph and analyze.
+// Use each report writer with the same graph passed to analyze.
 // Returns false on a write failure or cancellation.
 bool write_report(std::ostream& output, const Graph& graph, const Polynomial& result,
                   std::size_t term_limit = std::numeric_limits<std::size_t>::max(),
                   std::stop_token stop = {});
+
+// A finite term limit selects the summary when the complete formula would be longer.
+bool write_calculated_reliability(std::ostream& output, const Graph& graph, const Polynomial& result,
+                                  double reliability,
+                                  std::size_t term_limit = std::numeric_limits<std::size_t>::max(),
+                                  std::stop_token stop = {});
 
 } // namespace rapt

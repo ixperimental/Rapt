@@ -162,6 +162,24 @@ void test_numeric_reliability()
     check(formatted_values && formatted_values->nodes == std::vector<double>{0.7, 1, 1} &&
           formatted_values->links == std::vector<double>{1, 0.8, 1},
           "common CSV formatting was rejected or changed the probabilities");
+    const auto defaults = rapt::default_probabilities(*graph);
+    check(defaults.nodes == std::vector<double>{1, 1, 1} &&
+          defaults.links == std::vector<double>{1, 1, 1}, "missing CSV defaults were not all 1");
+    const auto default_result = rapt::evaluate_reliability(*graph, defaults);
+    check(default_result && *default_result == 1, "a guaranteed path did not have reliability 1");
+    for (const auto* empty : {"", " \t\r\n", "\xEF\xBB\xBFtype,id,probability\r\n"}) {
+        std::istringstream csv_input(empty);
+        const auto result = rapt::read_probabilities(csv_input, *graph);
+        check(!result && result.error().contains("at least one"), "empty supplied CSV accepted");
+    }
+    std::istringstream semicolons("type;id;probability\nnode;1;0,8\n");
+    const auto semicolon_result = rapt::read_probabilities(semicolons, *graph);
+    check(!semicolon_result && semicolon_result.error().contains("semicolons"), "missing separator guidance");
+    for (const auto* decimal_comma : {"node,1,0,8\n", "node,1,\"0,8\"\n"}) {
+        std::istringstream csv_input(decimal_comma);
+        const auto result = rapt::read_probabilities(csv_input, *graph);
+        check(!result && result.error().contains("decimal point"), "missing decimal point guidance");
+    }
     std::istringstream duplicate("link,2,0.8\n LINK , \"2\",0.9\n");
     check(!rapt::read_probabilities(duplicate, *graph), "duplicate probability accepted");
     std::istringstream invalid("node,1,nan\n");
@@ -230,16 +248,51 @@ void test_more_numeric_graphs()
     }
 }
 
+void test_pruning_and_link_order()
+{
+    rapt::Graph graph{999, {{1, 1, 2}, {2, 2, 999}}};
+    for (int id = 3; id <= rapt::max_links; ++id) {
+        switch (id % 3) {
+        case 0: graph.links.push_back({id, 2, 2}); break;
+        case 1: graph.links.push_back({id, 2, 1}); break;
+        case 2: graph.links.push_back({id, 999, 2}); break;
+        }
+    }
+    const auto pruned = rapt::analyze(graph);
+    check(pruned && pruned->link_indices == std::vector<std::size_t>{0, 1} &&
+          pruned->coefficients == std::vector<std::int32_t>{0, 0, 0, 1},
+          "self-loops or links into the source or out of the terminal were retained");
+
+    const rapt::Graph shuffled{3, {{3, 3, 1}, {1, 1, 2}, {2, 2, 3}}};
+    const auto polynomial = rapt::analyze(shuffled);
+    check(polynomial && polynomial->term_count == 1 && polynomial->original_mask(3) == 0b110,
+          "symbolic analysis did not preserve positions of shuffled links");
+    const auto reliability = rapt::evaluate_reliability(shuffled, {{1, 1, 1}, {0.2, 0.5, 0}});
+    check(reliability && std::abs(*reliability - 0.1) < 1e-14, "numeric analysis did not use link IDs");
+    std::ostringstream formula;
+    check(rapt::write_calculated_reliability(formula, shuffled, *polynomial, *reliability) &&
+          formula.str().contains("R = L1 * L2 * N1 * N2 * N3\r\n"),
+          "formula used incorrect link IDs or counted a shared node twice");
+
+    const rapt::Graph duplicate{2, {{1, 1, 2}, {1, 2, 1}}};
+    const auto symbolic_error = rapt::analyze(duplicate);
+    const auto numeric_error = rapt::evaluate_reliability(duplicate, rapt::default_probabilities(duplicate));
+    check(!symbolic_error && symbolic_error.error() == rapt::AnalysisError::invalid_graph &&
+          !numeric_error && numeric_error.error() == rapt::AnalysisError::invalid_graph,
+          "a solver accepted duplicate link IDs");
+}
+
 void test_report_interruption()
 {
     class InterruptingBuffer final : public std::stringbuf {
     public:
-        explicit InterruptingBuffer(std::stop_source* stop) : stop_(stop) {}
+        explicit InterruptingBuffer(std::stop_source* stop, std::string_view marker = "Symbolic reliability")
+            : stop_(stop), marker_(marker) {}
 
     private:
         std::streamsize xsputn(const char* data, std::streamsize size) override
         {
-            if (std::string_view(data, static_cast<std::size_t>(size)).contains("Symbolic reliability")) {
+            if (std::string_view(data, static_cast<std::size_t>(size)).contains(marker_)) {
                 if (!stop_) {
                     return 0;
                 }
@@ -249,6 +302,7 @@ void test_report_interruption()
         }
 
         std::stop_source* stop_;
+        std::string_view marker_;
     };
     const rapt::Graph graph{2, {{1, 1, 2}}};
     const auto polynomial = rapt::analyze(graph);
@@ -262,12 +316,38 @@ void test_report_interruption()
     std::ostream failed_output(&failed);
     check(!rapt::write_report(failed_output, graph, *polynomial) && !failed_output,
           "report ignored a write failure after starting");
+
+    rapt::Graph parallel{2, {}};
+    for (int id = 1; id <= 11; ++id) {
+        parallel.links.push_back({id, 1, 2});
+    }
+    const auto many_terms = rapt::analyze(parallel);
+    check(many_terms && many_terms->term_count == 2047, "parallel graph had the wrong term count");
+    std::ostringstream preview;
+    check(rapt::write_calculated_reliability(preview, parallel, *many_terms, 0.95, 250) &&
+          preview.str().contains("R = 0.95") && preview.str().contains("Save Report exports the expanded formula"),
+          "long calculated preview did not show the result and summary");
+    std::ostringstream full;
+    const auto last_term = "L1 * L2 * L3 * L4 * L5 * L6 * L7 * L8 * L9 * L10 * L11 * N1 * N2";
+    check(rapt::write_calculated_reliability(full, parallel, *many_terms, 0.95) &&
+          full.view().contains(last_term) && !full.view().contains("sum over all link sets") &&
+          std::ranges::count(full.view(), '\n') == 2051,
+          "export omitted terms from the calculated formula");
+
+    std::stop_source numeric_stop;
+    InterruptingBuffer cancelled_formula(&numeric_stop, " * ");
+    std::ostream cancelled_formula_output(&cancelled_formula);
+    check(!rapt::write_calculated_reliability(cancelled_formula_output, parallel, *many_terms, 0.95,
+              std::numeric_limits<std::size_t>::max(), numeric_stop.get_token()) &&
+          numeric_stop.stop_requested() && !cancelled_formula.str().contains(last_term),
+          "calculated formula kept writing after cancellation");
 }
 
 void test(const std::filesystem::path& sample)
 {
     test_numeric_reliability();
     test_more_numeric_graphs();
+    test_pruning_and_link_order();
     test_report_interruption();
     expect_coefficients({1, {}}, {1});
     expect_coefficients({2, {}}, {0});

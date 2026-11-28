@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.25)
-project(Rapt VERSION 1.0.0 LANGUAGES CXX)
+project(Rapt VERSION 1.0.1 LANGUAGES CXX)
 
 include(CTest)
 
@@ -30,7 +30,7 @@ if(WIN32)
         message(FATAL_ERROR "Build Rapt for Windows x64.")
     endif()
 
-    add_executable(Rapt WIN32 src/windows.cpp)
+    add_executable(Rapt WIN32 src/windows.cpp src/input_files.cpp)
     target_compile_definitions(Rapt PRIVATE UNICODE _UNICODE NOMINMAX WIN32_LEAN_AND_MEAN
         _WIN32_WINNT=0x0A00)
     target_link_libraries(Rapt PRIVATE rapt_core comctl32 ole32 shell32 uuid gdi32 user32)
@@ -46,6 +46,11 @@ if(BUILD_TESTING)
     if(WIN32)
         target_compile_definitions(rapt_tests PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN)
         target_link_libraries(rapt_tests PRIVATE psapi)
+        add_executable(rapt_save_tests tests/input_save_tests.cpp src/input_files.cpp)
+        target_include_directories(rapt_save_tests PRIVATE src)
+        target_compile_definitions(rapt_save_tests PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN)
+        target_link_libraries(rapt_save_tests PRIVATE rapt_core)
+        add_test(NAME rapt_input_save COMMAND rapt_save_tests)
     endif()
     add_test(NAME rapt_core COMMAND rapt_tests "${CMAKE_CURRENT_SOURCE_DIR}/tests/reference/ex.i")
     add_test(NAME rapt_inputs COMMAND rapt_tests --inputs "${CMAKE_CURRENT_SOURCE_DIR}/tests/inputs")

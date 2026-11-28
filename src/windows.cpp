@@ -1,4 +1,5 @@
 #include "rapt/core.hpp"
+#include "input_files.hpp"
 
 #include <windows.h>
 #include <commctrl.h>
@@ -6,7 +7,6 @@
 #include <wrl/client.h>
 
 #include <array>
-#include <bit>
 #include <charconv>
 #include <cmath>
 #include <exception>
@@ -16,6 +16,7 @@
 #include <optional>
 #include <sstream>
 #include <stdexcept>
+#include <streambuf>
 #include <string_view>
 #include <thread>
 #include <utility>
@@ -36,6 +37,7 @@ constexpr UINT analysis_finished = WM_APP + 2;
 constexpr UINT numeric_started = WM_APP + 3;
 constexpr UINT export_finished = WM_APP + 4;
 constexpr std::size_t preview_terms = 250;
+constexpr std::size_t large_report_terms = 1'000'000;
 
 using Microsoft::WRL::ComPtr;
 using Path = std::filesystem::path;
@@ -87,6 +89,7 @@ std::optional<Path> choose_file(HWND owner, REFCLSID clsid, const COMDLG_FILTERS
 
 struct TemporaryFile {
     Path path;
+    bool owned = false;
 
     explicit TemporaryFile(const Path& destination)
     {
@@ -102,7 +105,7 @@ struct TemporaryFile {
 
     ~TemporaryFile()
     {
-        if (!path.empty()) {
+        if (owned) {
             DeleteFileW(path.c_str());
         }
     }
@@ -112,28 +115,92 @@ struct TemporaryFile {
         if (!MoveFileExW(path.c_str(), destination.c_str(), MOVEFILE_REPLACE_EXISTING)) {
             return false;
         }
-        path.clear();
+        owned = false;
         return true;
     }
 };
 
-bool stage_file(const TemporaryFile& temporary, const auto& write)
+// Keep the system error from the write that actually failed while buffering report output.
+class ReportBuffer final : public std::streambuf {
+public:
+    explicit ReportBuffer(HANDLE file) : file_(file)
+    {
+        setp(buffer_.data(), buffer_.data() + buffer_.size());
+    }
+
+    DWORD error() const { return error_; }
+
+private:
+    int sync() override
+    {
+        if (error_ != ERROR_SUCCESS) {
+            return -1;
+        }
+        auto* next = pbase();
+        while (next != pptr()) {
+            DWORD written = 0;
+            if (!WriteFile(file_, next, static_cast<DWORD>(pptr() - next), &written, nullptr)) {
+                error_ = GetLastError();
+                return -1;
+            }
+            if (written == 0) {
+                error_ = ERROR_WRITE_FAULT;
+                return -1;
+            }
+            next += written;
+        }
+        setp(buffer_.data(), buffer_.data() + buffer_.size());
+        return 0;
+    }
+
+    int_type overflow(int_type next) override
+    {
+        if (sync() != 0) {
+            return traits_type::eof();
+        }
+        if (!traits_type::eq_int_type(next, traits_type::eof())) {
+            *pptr() = traits_type::to_char_type(next);
+            pbump(1);
+        }
+        return traits_type::not_eof(next);
+    }
+
+    HANDLE file_;
+    std::array<char, 64 * 1024> buffer_;
+    DWORD error_ = ERROR_SUCCESS;
+};
+
+DWORD stage_report(TemporaryFile& temporary, const auto& write)
 {
     if (temporary.path.empty()) {
-        return false;
+        return ERROR_INVALID_NAME;
     }
-    std::ofstream output(temporary.path, std::ios::binary);
-    if (!output) {
-        return false;
+    const auto file = CreateFileW(temporary.path.c_str(), GENERIC_WRITE, 0, nullptr,
+                                  CREATE_NEW, FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (file == INVALID_HANDLE_VALUE) {
+        return GetLastError();
     }
-    write(output);
-    output.close();
-    return static_cast<bool>(output);
+    temporary.owned = true;
+    const std::unique_ptr<void, decltype(&CloseHandle)> handle(file, CloseHandle);
+    ReportBuffer buffer(file);
+    std::ostream output(&buffer);
+    const bool written = write(output);
+    if (written) {
+        output.flush();
+    }
+    if (buffer.error() != ERROR_SUCCESS) {
+        return buffer.error();
+    }
+    if (!written || !output) {
+        return ERROR_WRITE_FAULT;
+    }
+    return FlushFileBuffers(file) ? ERROR_SUCCESS : GetLastError();
 }
 
-Path probability_path(const Path& graph)
+bool is_disk_full(DWORD error)
 {
-    return graph.parent_path() / (graph.stem().wstring() + L"Prob.csv");
+    return error == ERROR_DISK_FULL || error == ERROR_HANDLE_DISK_FULL ||
+           error == ERROR_DISK_QUOTA_EXCEEDED;
 }
 
 std::string editor_text(HWND editor)
@@ -157,59 +224,6 @@ std::string decimal(double value)
     std::array<char, 32> buffer{};
     const auto end = std::to_chars(buffer.data(), buffer.data() + buffer.size(), value).ptr;
     return {buffer.data(), end};
-}
-
-void write_numeric_result(std::ostream& output, const rapt::Graph& graph,
-                          const rapt::Polynomial& polynomial, double reliability)
-{
-    output << "\r\nCalculated reliability\r\nR = " << decimal(reliability) << "\r\n\r\n";
-    if (graph.nodes == 1) {
-        output << "R = N1\r\n";
-    } else if (polynomial.term_count == 0) {
-        output << "R = 0 (no directed path)\r\n";
-    } else if (polynomial.term_count <= preview_terms) {
-        output << "R =";
-        std::size_t written = 0;
-        for (std::size_t mask = 1; mask < polynomial.coefficients.size() && written < polynomial.term_count; ++mask) {
-            const auto coefficient = polynomial.coefficients[mask];
-            if (coefficient == 0) {
-                continue;
-            }
-            output << (written++ ? "\r\n    " : " ");
-            if (coefficient < 0) {
-                output << "- ";
-            } else if (written > 1) {
-                output << "+ ";
-            }
-            const auto magnitude = coefficient < 0 ? -static_cast<std::int64_t>(coefficient) : coefficient;
-            if (magnitude != 1) {
-                output << magnitude << " * ";
-            }
-            std::array<bool, rapt::max_nodes + 1> used{};
-            for (auto remaining = mask; remaining != 0; remaining &= remaining - 1) {
-                const auto& link = graph.links[polynomial.link_indices[std::countr_zero(remaining)]];
-                // A node shared by several links contributes only one probability factor.
-                used[link.from] = used[link.to] = true;
-                output << 'L' << link.id << " * ";
-            }
-            bool first_node = true;
-            for (int id = 1; id <= graph.nodes; ++id) {
-                if (used[id]) {
-                    if (!first_node) {
-                        output << " * ";
-                    }
-                    output << 'N' << id;
-                    first_node = false;
-                }
-            }
-        }
-        output << "\r\n";
-    } else {
-        output << "R = sum over all link sets S of\r\n"
-               << "    c(S) * product of L values in S * product of N values at distinct endpoints in S.\r\n"
-               << "c(S) = sum over subsets T of S of (-1)^(|S|-|T|) * connected(T).\r\n"
-               << "connected(T) is 1 if links T connect source to terminal by a directed path, or 0 otherwise.\r\n";
-    }
 }
 
 class App {
@@ -252,7 +266,7 @@ public:
     }
 
 private:
-    enum class ExportOutcome : WPARAM { saved, cancelled, failed };
+    enum class ExportOutcome : WPARAM { saved, cancelled, disk_full, failed };
 
     LRESULT dispatch(UINT message, WPARAM wparam, LPARAM lparam)
     {
@@ -623,9 +637,18 @@ private:
         if (!path) {
             return;
         }
+        if (const auto error = rapt::recover_input_save(*path); !error.empty()) {
+            show_error(window_, error.c_str());
+            return;
+        }
         std::ifstream input(*path, std::ios::binary);
         if (!input) {
             show_error(window_, L"The graph file could not be opened.");
+            return;
+        }
+        // With the graph open, another save cannot start replacing the pair.
+        if (const auto error = rapt::recover_input_save(*path); !error.empty()) {
+            show_error(window_, error.c_str());
             return;
         }
         auto imported = rapt::read_graph(input);
@@ -633,11 +656,10 @@ private:
             show_error(window_, as_wide(imported.error()).c_str());
             return;
         }
-        const auto sidecar = probability_path(*path);
+        const auto sidecar = rapt::probability_path(*path);
         std::error_code error;
         const bool has_sidecar = std::filesystem::exists(sidecar, error);
         std::ifstream probabilities;
-        std::istringstream defaults;
         if (has_sidecar) {
             probabilities.open(sidecar, std::ios::binary);
         }
@@ -645,22 +667,25 @@ private:
             show_error(window_, L"The companion probability file could not be opened.");
             return;
         }
-        auto values = rapt::read_probabilities(has_sidecar ? static_cast<std::istream&>(probabilities) : defaults,
-                                               *imported);
-        if (!values) {
-            const auto message = L"The companion probability file is invalid.\r\n" + as_wide(values.error()) +
-                                 L"\r\nOpen the graph with default probabilities?";
-            if (MessageBoxW(window_, message.c_str(), L"Rapt",
-                           MB_YESNO | MB_DEFBUTTON2 | MB_ICONWARNING) != IDYES) {
-                return;
+        auto values = rapt::default_probabilities(*imported);
+        if (has_sidecar) {
+            auto loaded = rapt::read_probabilities(probabilities, *imported);
+            if (loaded) {
+                values = std::move(*loaded);
+            } else {
+                const auto message = L"The companion probability file is invalid.\r\n" + as_wide(loaded.error()) +
+                                     L"\r\nOpen the graph with default probabilities?";
+                if (MessageBoxW(window_, message.c_str(), L"Rapt",
+                               MB_YESNO | MB_DEFBUTTON2 | MB_ICONWARNING) != IDYES) {
+                    return;
+                }
             }
-            values = rapt::read_probabilities(defaults, *imported);
         }
         std::ostringstream graph_text;
         rapt::write_graph(graph_text, *imported);
         loading_ = true;
         SetWindowTextW(graph_text_, as_wide(graph_text.str()).c_str());
-        sync_probability_rows(*imported, &*values);
+        sync_probability_rows(*imported, &values);
         loading_ = false;
         dirty_ = false;
         probabilities_dirty_ = false;
@@ -768,7 +793,11 @@ private:
             show_error(window_, L"Save the graph with the .i extension.");
             return;
         }
-        const auto sidecar = probability_path(*path);
+        if (const auto error = rapt::recover_input_save(*path); !error.empty()) {
+            show_error(window_, error.c_str());
+            return;
+        }
+        const auto sidecar = rapt::probability_path(*path);
         std::error_code error;
         const bool has_sidecar = std::filesystem::exists(sidecar, error);
         if (error) {
@@ -782,37 +811,9 @@ private:
                 return;
             }
         }
-        // Stage both outputs first so a write failure leaves the saved pair intact.
-        TemporaryFile staged_graph(*path);
-        TemporaryFile staged_probabilities(sidecar);
-        if (!stage_file(staged_graph, [&](auto& output) { rapt::write_graph(output, *graph_); }) ||
-            !stage_file(staged_probabilities, [&](auto& output) { rapt::write_probabilities(output, probabilities); })) {
-            show_error(window_, L"The graph and probabilities could not be prepared for saving.");
-            return;
-        }
-        TemporaryFile backup(*path);
-        const bool had_graph = std::filesystem::exists(*path, error);
-        if (error || (had_graph && (backup.path.empty() || !CopyFileW(path->c_str(), backup.path.c_str(), TRUE)))) {
-            show_error(window_, L"The existing graph could not be backed up.");
-            return;
-        }
-        if (!staged_graph.replace(*path)) {
-            show_error(window_, L"The graph could not be saved.");
-            return;
-        }
-        // The original CSV stays in place until this replacement succeeds.
-        if (!staged_probabilities.replace(sidecar)) {
-            const bool restored = had_graph ? backup.replace(*path) : DeleteFileW(path->c_str()) != FALSE;
-            if (restored) {
-                show_error(window_, L"The probabilities could not be saved. Both files were restored to their previous state.");
-            } else if (had_graph) {
-                const auto recovery = std::exchange(backup.path, Path{});
-                const auto message = L"The probabilities could not be saved and the graph could not be restored.\r\n"
-                                     L"The original graph was kept here:\r\n" + recovery.wstring();
-                show_error(window_, message.c_str());
-            } else {
-                show_error(window_, L"The probabilities could not be saved. The new graph could not be removed.");
-            }
+        const auto save_error = rapt::save_input_pair(*path, *graph_, probabilities);
+        if (!save_error.empty()) {
+            show_error(window_, save_error.c_str());
             return;
         }
         input_path_ = *path;
@@ -847,8 +848,9 @@ private:
                     const auto reliability = rapt::evaluate_reliability(*graph_, probabilities, stop);
                     if (reliability && !stop.stop_requested()) {
                         std::ostringstream preview;
-                        if (rapt::write_report(preview, *graph_, *result, preview_terms, stop)) {
-                            write_numeric_result(preview, *graph_, *result, *reliability);
+                        if (rapt::write_report(preview, *graph_, *result, preview_terms, stop) &&
+                            rapt::write_calculated_reliability(preview, *graph_, *result, *reliability,
+                                                              preview_terms, stop)) {
                             pending_preview_ = as_wide(preview.str());
                             pending_reliability_ = *reliability;
                         }
@@ -927,24 +929,39 @@ private:
         }
         std::error_code error;
         if (!input_path_.empty() && (std::filesystem::equivalent(input_path_, *path, error) ||
-                                    std::filesystem::equivalent(probability_path(input_path_), *path, error))) {
+                                    std::filesystem::equivalent(rapt::probability_path(input_path_), *path, error))) {
             show_error(window_, L"Choose a different path to keep the graph and its probabilities.");
             return;
+        }
+        if (result_->term_count >= large_report_terms) {
+            const auto message = L"Each formula in this report contains " + std::to_wstring(result_->term_count) +
+                                 L" terms. Large reports can take several minutes and use gigabytes of disk space.\r\n"
+                                 L"\r\nContinue with the export?";
+            if (MessageBoxW(window_, message.c_str(), L"Large report",
+                           MB_YESNO | MB_DEFBUTTON2 | MB_ICONWARNING) != IDYES) {
+                return;
+            }
         }
         worker_ = std::jthread([this, destination = *path](std::stop_token stop) {
             auto outcome = ExportOutcome::failed;
             try {
                 TemporaryFile report(destination);
-                const bool written = stage_file(report, [&](auto& output) {
-                    if (rapt::write_report(output, *graph_, *result_,
-                                           std::numeric_limits<std::size_t>::max(), stop)) {
-                        write_numeric_result(output, *graph_, *result_, reliability_);
-                    }
+                auto save_error = stage_report(report, [&](auto& output) {
+                    constexpr auto all_terms = std::numeric_limits<std::size_t>::max();
+                    return rapt::write_report(output, *graph_, *result_, all_terms, stop) &&
+                           rapt::write_calculated_reliability(output, *graph_, *result_, reliability_, all_terms, stop);
                 });
                 if (stop.stop_requested()) {
                     outcome = ExportOutcome::cancelled;
-                } else if (written && report.replace(destination)) {
-                    outcome = ExportOutcome::saved;
+                } else {
+                    if (save_error == ERROR_SUCCESS && !report.replace(destination)) {
+                        save_error = GetLastError();
+                    }
+                    if (save_error == ERROR_SUCCESS) {
+                        outcome = ExportOutcome::saved;
+                    } else if (is_disk_full(save_error)) {
+                        outcome = ExportOutcome::disk_full;
+                    }
                 }
             } catch (const std::exception&) {
                 // Finish on the UI thread even if creating or writing the report throws.
@@ -970,7 +987,11 @@ private:
         SendMessageW(progress_, PBM_SETPOS, 100, 0);
         update_buttons();
         SetFocus(save_);
-        if (outcome == ExportOutcome::failed) {
+        if (outcome == ExportOutcome::disk_full) {
+            SetWindowTextW(status_, L"Report save failed: disk space");
+            show_error(window_, L"The destination does not have enough free disk space or available disk quota. "
+                                L"Free up space or choose a different location.");
+        } else if (outcome == ExportOutcome::failed) {
             SetWindowTextW(status_, L"Report save failed");
             show_error(window_, L"The report could not be saved.");
         } else {

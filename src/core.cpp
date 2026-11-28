@@ -14,6 +14,8 @@ namespace rapt {
 namespace {
 
 constexpr std::size_t field_width = 3;
+using NodeMask = std::uint64_t;
+static_assert(1 + 2 * max_links <= std::numeric_limits<NodeMask>::digits);
 
 bool blank(std::string_view text)
 {
@@ -83,6 +85,23 @@ bool valid_size(int nodes, std::size_t links)
 bool valid_endpoints(const Link& link, int nodes)
 {
     return link.from >= 1 && link.from <= nodes && link.to >= 1 && link.to <= nodes;
+}
+
+bool validate_link(const Link& link, const Graph& graph, std::array<bool, max_links + 1>& seen)
+{
+    if (!valid_endpoints(link, graph.nodes) || link.id < 1 ||
+        static_cast<std::size_t>(link.id) > graph.links.size() || seen[link.id]) {
+        return false;
+    }
+    seen[link.id] = true;
+    return true;
+}
+
+void write_decimal(std::ostream& output, double value)
+{
+    std::array<char, 32> buffer{};
+    const auto end = std::to_chars(buffer.data(), buffer.data() + buffer.size(), value).ptr;
+    output.write(buffer.data(), end - buffer.data());
 }
 
 std::unexpected<std::string> input_error(std::size_t line, std::string_view message)
@@ -165,16 +184,22 @@ void write_graph(std::ostream& output, const Graph& graph)
     }
 }
 
+Probabilities default_probabilities(const Graph& graph)
+{
+    return {std::vector<double>(graph.nodes, 1), std::vector<double>(graph.links.size(), 1)};
+}
+
 std::expected<Probabilities, std::string> read_probabilities(std::istream& input, const Graph& graph)
 {
     if (!valid_size(graph.nodes, graph.links.size())) {
         return std::unexpected("Invalid graph for probabilities.");
     }
-    Probabilities result{std::vector<double>(graph.nodes, 1), std::vector<double>(graph.links.size(), 1)};
+    auto result = default_probabilities(graph);
     std::array<bool, max_nodes> seen_nodes{};
     std::array<bool, max_links> seen_links{};
     std::size_t number = 0;
     bool first_record = true;
+    bool has_values = false;
     for (std::string line; std::getline(input, line);) {
         ++number;
         std::string_view record(line);
@@ -186,8 +211,14 @@ std::expected<Probabilities, std::string> read_probabilities(std::istream& input
         }
         const auto first = record.find(',');
         const auto second = first == std::string_view::npos ? first : record.find(',', first + 1);
-        if (second == std::string_view::npos || record.find(',', second + 1) != std::string_view::npos) {
+        if (second == std::string_view::npos) {
+            if (std::ranges::count(record, ';') >= 2) {
+                return input_error(number, "Use commas between fields instead of semicolons, and use a decimal point (0.95).");
+            }
             return input_error(number, "Expected three comma-separated fields: type, ID, probability.");
+        }
+        if (record.find(',', second + 1) != std::string_view::npos) {
+            return input_error(number, "Expected three fields. Use a decimal point in probabilities (0.95).");
         }
         const auto type = csv_field(record.substr(0, first));
         const auto id_field = csv_field(record.substr(first + 1, second - first - 1));
@@ -218,13 +249,17 @@ std::expected<Probabilities, std::string> read_probabilities(std::istream& input
         const auto* end = probability_field.data() + probability_field.size();
         const auto [value_end, value_error] = std::from_chars(probability_field.data(), end, value);
         if (value_error != std::errc{} || value_end != end || !std::isfinite(value) || value < 0 || value > 1) {
-            return input_error(number, "Probability must be a decimal from 0 to 1.");
+            return input_error(number, "Probability must be a decimal from 0 to 1. Use a decimal point (0.95).");
         }
         seen[id - 1] = true;
         values[id - 1] = value;
+        has_values = true;
     }
     if (input.bad() || (input.fail() && !input.eof())) {
         return input_error(number + 1, "Could not read probabilities.");
+    }
+    if (!has_values) {
+        return std::unexpected("The CSV must contain at least one node or link probability.");
     }
     return result;
 }
@@ -234,9 +269,9 @@ void write_probabilities(std::ostream& output, const Probabilities& probabilitie
     output << "type,id,probability\r\n";
     const auto write = [&](std::string_view type, const std::vector<double>& values) {
         for (std::size_t index = 0; index < values.size(); ++index) {
-            std::array<char, 32> value{};
-            const auto end = std::to_chars(value.data(), value.data() + value.size(), values[index]).ptr;
-            output << type << ',' << index + 1 << ',' << std::string_view(value.data(), end) << "\r\n";
+            output << type << ',' << index + 1 << ',';
+            write_decimal(output, values[index]);
+            output << "\r\n";
         }
     };
     write("node", probabilities.nodes);
@@ -257,15 +292,26 @@ std::expected<double, AnalysisError> evaluate_reliability(
         return std::unexpected(AnalysisError::invalid_probabilities);
     }
 
-    std::vector<std::vector<Link>> outgoing(graph.nodes + 1);
+    struct Arc {
+        int link_slot;
+        int destination;
+        NodeMask destination_bit;
+    };
+    std::vector<std::vector<Arc>> outgoing(graph.nodes + 1);
+    // Only the source and endpoints of links can be visited.
+    std::array<NodeMask, max_nodes + 1> node_bits{};
+    node_bits[1] = 1;
+    int next_bit = 1;
     std::array<bool, max_links + 1> seen{};
     for (const auto& link : graph.links) {
-        if (!valid_endpoints(link, graph.nodes) || link.id < 1 ||
-            static_cast<std::size_t>(link.id) > graph.links.size() || seen[link.id]) {
+        if (!validate_link(link, graph, seen)) {
             return std::unexpected(AnalysisError::invalid_graph);
         }
-        seen[link.id] = true;
-        outgoing[link.from].push_back(link);
+        auto& bit = node_bits[link.to];
+        if (bit == 0) {
+            bit = NodeMask{1} << next_bit++;
+        }
+        outgoing[link.from].push_back({graph.nodes + link.id, link.to, bit});
     }
     if (stop.stop_requested()) {
         return std::unexpected(AnalysisError::cancelled);
@@ -287,29 +333,31 @@ std::expected<double, AnalysisError> evaluate_reliability(
 
     // Return the first uncertain component on a path, zero for a guaranteed
     // path, or -1 if the terminal cannot be reached.
+    struct Visit {
+        int node;
+        int first_uncertain;
+    };
+    std::array<Visit, max_links + 1> queue;
     const auto path = [&](bool certain_only) {
-        std::array<int, max_nodes + 1> choice;
-        std::fill_n(choice.begin(), graph.nodes + 1, -1);
-        std::array<int, max_nodes> queue;
+        NodeMask visited = node_bits[1];
         int size = 1;
-        queue[0] = 1;
-        choice[1] = 0;
+        queue[0] = {1, 0};
         for (int index = 0; index < size; ++index) {
-            const auto node = queue[index];
-            for (const auto& [id, from, to] : outgoing[node]) {
-                const auto link_slot = graph.nodes + id;
-                if (choice[to] >= 0 || states[to] == 0 || states[link_slot] == 0 ||
+            const auto [node, first_uncertain] = queue[index];
+            for (const auto& [link_slot, to, bit] : outgoing[node]) {
+                if ((visited & bit) || states[to] == 0 || states[link_slot] == 0 ||
                     (certain_only && (states[to] != 1 || states[link_slot] != 1))) {
                     continue;
                 }
-                choice[to] = choice[node];
-                if (choice[to] == 0) {
-                    choice[to] = states[link_slot] != 1 ? link_slot : states[to] != 1 ? to : 0;
+                visited |= bit;
+                int choice = first_uncertain;
+                if (choice == 0) {
+                    choice = states[link_slot] != 1 ? link_slot : states[to] != 1 ? to : 0;
                 }
                 if (to == graph.nodes) {
-                    return choice[to];
+                    return choice;
                 }
-                queue[size++] = to;
+                queue[size++] = {to, choice};
             }
         }
         return -1;
@@ -358,11 +406,18 @@ std::expected<Polynomial, AnalysisError> analyze(
     std::vector<std::vector<Arc>> outgoing(static_cast<std::size_t>(graph.nodes));
     std::vector<std::vector<std::size_t>> reverse(static_cast<std::size_t>(graph.nodes));
     std::vector<std::vector<std::size_t>> forward(static_cast<std::size_t>(graph.nodes));
+    std::array<bool, max_links + 1> seen{};
+    std::vector<std::size_t> candidates;
     for (std::size_t index = 0; index < graph.links.size(); ++index) {
         const auto& link = graph.links[index];
-        if (link.id != static_cast<int>(index + 1) || !valid_endpoints(link, graph.nodes)) {
+        if (!validate_link(link, graph, seen)) {
             return std::unexpected(AnalysisError::invalid_graph);
         }
+        // A simple source-to-terminal path never uses these arcs.
+        if (link.from == link.to || link.to == 1 || link.from == graph.nodes) {
+            continue;
+        }
+        candidates.push_back(index);
         forward[static_cast<std::size_t>(link.from - 1)].push_back(
             static_cast<std::size_t>(link.to - 1));
         reverse[static_cast<std::size_t>(link.to - 1)].push_back(
@@ -389,7 +444,7 @@ std::expected<Polynomial, AnalysisError> analyze(
     const auto from_source = reachable(forward, 0);
     const auto to_terminal = reachable(reverse, static_cast<std::size_t>(graph.nodes - 1));
     std::vector<std::size_t> relevant_links;
-    for (std::size_t index = 0; index < graph.links.size(); ++index) {
+    for (const auto index : candidates) {
         const auto& link = graph.links[index];
         if (from_source[static_cast<std::size_t>(link.from - 1)] &&
             to_terminal[static_cast<std::size_t>(link.to - 1)]) {
@@ -533,6 +588,85 @@ bool write_report(std::ostream& output, const Graph& graph, const Polynomial& re
                << " terms. Save Report exports the complete polynomial.";
     }
     output << "\r\n";
+    return output && !stop.stop_requested();
+}
+
+bool write_calculated_reliability(std::ostream& output, const Graph& graph, const Polynomial& result,
+                                  double reliability, std::size_t term_limit, std::stop_token stop)
+{
+    if (!output || stop.stop_requested()) {
+        return false;
+    }
+    output << "\r\nCalculated reliability\r\nR = ";
+    write_decimal(output, reliability);
+    output << "\r\n\r\n";
+    if (graph.nodes == 1) {
+        output << "R = N1\r\n";
+    } else if (result.term_count == 0) {
+        output << "R = 0 (no directed path)\r\n";
+    } else if (result.term_count > term_limit) {
+        output << "R = sum over all link sets S of\r\n"
+               << "    c(S) * product of L values in S * product of N values at distinct endpoints in S.\r\n"
+               << "c(S) = sum over subsets T of S of (-1)^(|S|-|T|) * connected(T).\r\n"
+               << "connected(T) is 1 if links T connect source to terminal by a directed path, or 0 otherwise.\r\n"
+               << "Save Report exports the expanded formula.\r\n";
+    } else {
+        // Each link contributes at most two distinct nodes. Pack just those nodes,
+        // in ID order, so printing a term does not scan the full graph.
+        std::array<bool, max_nodes + 1> used{};
+        for (const auto index : result.link_indices) {
+            const auto& link = graph.links[index];
+            used[link.from] = used[link.to] = true;
+        }
+        std::array<NodeMask, max_nodes + 1> node_bits{};
+        std::vector<int> node_ids;
+        for (int id = 1; id <= graph.nodes; ++id) {
+            if (used[id]) {
+                node_bits[id] = NodeMask{1} << node_ids.size();
+                node_ids.push_back(id);
+            }
+        }
+        std::vector<NodeMask> endpoint_masks;
+        for (const auto index : result.link_indices) {
+            const auto& link = graph.links[index];
+            endpoint_masks.push_back(node_bits[link.from] | node_bits[link.to]);
+        }
+
+        output << "R =";
+        std::size_t written = 0;
+        for (std::size_t mask = 1; mask < result.coefficients.size() && written < result.term_count; ++mask) {
+            if (!output || ((mask & 1023) == 0 && stop.stop_requested())) {
+                return false;
+            }
+            const auto coefficient = result.coefficients[mask];
+            if (coefficient == 0) {
+                continue;
+            }
+            output << (written == 0 ? " " : "\r\n    ");
+            if (coefficient < 0) {
+                output << "- ";
+            } else if (written != 0) {
+                output << "+ ";
+            }
+            ++written;
+            const auto magnitude = coefficient < 0 ? -static_cast<std::int64_t>(coefficient) : coefficient;
+            if (magnitude != 1) {
+                output << magnitude << " * ";
+            }
+            NodeMask nodes = 0;
+            for (auto remaining = mask; remaining != 0; remaining &= remaining - 1) {
+                const auto bit = std::countr_zero(remaining);
+                const auto& link = graph.links[result.link_indices[bit]];
+                output << 'L' << link.id << " * ";
+                nodes |= endpoint_masks[bit];
+            }
+            output << 'N' << node_ids[std::countr_zero(nodes)];
+            for (nodes &= nodes - 1; nodes != 0; nodes &= nodes - 1) {
+                output << " * N" << node_ids[std::countr_zero(nodes)];
+            }
+        }
+        output << "\r\n";
+    }
     return output && !stop.stop_requested();
 }
 

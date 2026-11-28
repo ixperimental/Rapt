@@ -4,7 +4,7 @@ Rapt is a Windows x64 desktop app for analyzing directed network reliability. It
 
 ## Download and run
 
-1. [Download the Windows x64 ZIP](https://github.com/ixperimental/Rapt/releases/download/v1.0.0/Rapt-v1.0.0-windows-x64.zip). Sign in to GitHub with an account that has access to the repository.
+1. [Download the Windows x64 ZIP](https://github.com/ixperimental/Rapt/releases/download/v1.0.1/Rapt-v1.0.1-windows-x64.zip). Sign in to GitHub with an account that has access to the repository.
 2. Extract the ZIP and double-click `Rapt.exe`. The example graph, `ex.i`, is beside it.
 
 ## Example
@@ -33,7 +33,7 @@ All three components must work for this path to work. Rapt assumes their failure
 - **Open Probabilities** — Load probabilities from a CSV. Rapt asks before replacing unsaved probability edits.
 - **Save Graph and Probabilities** — Save the current graph and probability table as a pair.
 - **Analyze** — Calculate reliability for the applied graph and the current probability values.
-- **Save Report** — Export the complete link polynomial and calculated result to a `.txt` file. Use **Cancel** to stop an export while it is writing.
+- **Save Report** — Export the complete link polynomial, calculated reliability, and expanded node-and-link formula to a `.txt` file. Use **Cancel** to stop an export while it is writing.
 
 ## Graph and probability files
 
@@ -55,8 +55,8 @@ link,1,0.95
 
 These are the same values used in the example above. Import accepts an optional header, blank lines, a UTF-8 byte-order mark, and spaces or tabs around fields. Labels are case-insensitive, and fields may be wrapped in double quotes. Use commas between fields and a decimal point in probabilities.
 
-- **Open Probabilities** replaces the table with the values from a CSV. Omitted values default to `1`. Rapt asks before replacing unsaved probability edits.
-- **Save Graph and Probabilities** writes the graph as `name.i` and its probabilities as `nameProb.csv` in the same folder. Opening the graph automatically loads its matching CSV when present.
+- **Open Probabilities** replaces the table with the values from a CSV. Supply at least one node or link row. Omitted values default to `1`. Rapt asks before replacing unsaved probability edits.
+- **Save Graph and Probabilities** writes the graph as `name.i` and its probabilities as `nameProb.csv` in the same folder. Opening the graph automatically loads its matching CSV when present. If there is no matching CSV, every node and link starts at `1`. If a paired save was interrupted, Rapt checks and recovers it when you next open or save that graph.
 
 ## Read the results
 
@@ -95,6 +95,7 @@ ctest --test-dir out/verified -C Release --output-on-failure
 | `rapt_core` | Parsing, round trips, numeric and symbolic reliability, report output, and cancellation. Small numeric cases are checked against an independent enumeration of node and link states. |
 | `rapt_inputs` | Valid graph dimensions and known coefficients, plus expected diagnostics and line numbers for invalid files. |
 | `rapt_reference` | Incidence matrices and symbolic coefficients against the bundled reference reports. |
+| `rapt_input_save` | Windows paired save and reopen, a locked CSV, and recovery at different points in a save. |
 
 The fixtures are in `tests/inputs` and `tests/reference`. The tests can run with the Rapt folder on its own.
 
@@ -102,7 +103,7 @@ The fixtures are in `tests/inputs` and `tests/reference`. The tests can run with
 
 The symbolic solver first excludes links that cannot affect source-to-terminal reachability. It checks subsets of the remaining links and applies a subset Möbius transform to get the coefficients. Each retained link doubles the coefficient array. Five retained links use 128 bytes, while all 25 use 128 MiB. Changing only probabilities reuses the symbolic result for the applied graph.
 
-The app previews up to 250 symbolic terms. The full export can be large when many terms are nonzero.
+The app previews up to 250 symbolic terms. When the calculated formula exceeds 250 terms, the preview shows a compact formula. **Save Report** writes every term of both formulas and warns before an unusually large export. For example, 25 parallel links can produce a report of about 4.3 GiB.
 
 ```powershell
 .\out\verified\Release\rapt_tests.exe --benchmark max-partial
@@ -113,9 +114,11 @@ Available cases are `sparse`, `branching`, `cyclic`, `max-chain`, `max-branching
 ## Source layout
 
 - `include/rapt/core.hpp` contains the public graph, probability, solver, and report interfaces.
-- `src/core.cpp` handles graph and probability files and both reliability calculations.
+- `src/core.cpp` handles graph and probability formats and both reliability calculations.
+- `src/input_files.cpp` handles paired saves and recovery on Windows.
 - `src/windows.cpp` contains the editor, Windows file dialogs, and background analysis and export.
-- `tests/core_tests.cpp` contains the test and benchmark harness.
+- `tests/core_tests.cpp` contains the core test and benchmark harness.
+- `tests/input_save_tests.cpp` tests Windows paired saves and recovery.
 
 ## License
 
