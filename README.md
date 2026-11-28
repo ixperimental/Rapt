@@ -2,24 +2,36 @@
 
 Rapt is a Windows x64 desktop app for analyzing directed network reliability. It calculates the probability that at least one working path connects the source to the terminal, given independent node and link failures. A graph can have up to 999 nodes and 25 directed links.
 
-## Build and run
+## Download and run
 
-Install Visual Studio with the **Desktop development with C++** workload and use CMake with support for your Visual Studio generator. From the Rapt folder, run these PowerShell commands.
+1. [Download the Windows x64 ZIP](https://github.com/ixperimental/Rapt/releases/download/v0.1.1/Rapt-v0.1.1-windows-x64-app.zip). Sign in to GitHub with an account that has access to the repository.
+2. Extract the ZIP and double-click `Rapt.exe`. The example graph, `ex.i`, is beside it.
 
-```powershell
-cmake -S . -B out/verified -G "Visual Studio 17 2022" -A x64
-cmake --build out/verified --config Release
-.\out\verified\Release\Rapt.exe
-```
+## Example
 
-Visual Studio 2022 requires MSVC 14.44 or later and uses C++23 preview mode with that toolset. For Visual Studio 2026 with MSVC 14.52 or later, use `-G "Visual Studio 18 2026"` in a fresh build directory. Rapt links the MSVC runtime statically.
+Use the graph that appears when Rapt starts. It has two nodes and one link: `1 → 2`.
 
-## Try a graph
+1. In the **Probabilities** table, double-click each **Probability** cell, enter the value below, and press **Enter**.
 
-1. Choose **Open Graph** and open `tests/reference/ex.i` for a larger example, or use the two-node graph already in the editor when the app starts.
-2. To change the topology, edit the **Graph** pane and choose **Apply Graph Changes**. Rapt updates the probability table after the graph passes validation. IDs that remain in the graph keep their probabilities, even if a link's endpoints change. Removed IDs start at `1` if added again.
-3. Double-click a **Probability** cell, enter a number from `0` to `1`, and press Enter. Choose **Analyze** to calculate the result.
-4. Read the numeric reliability above the report. **Save Report** exports the complete link polynomial to a `.txt` file. You can cancel while the report is being written.
+   | Type | ID | Probability |
+   |---|---:|---:|
+   | Node | 1 | 0.99 |
+   | Node | 2 | 0.98 |
+   | Link | 1 | 0.95 |
+
+2. **Analyze** — Click this button. The **Calculated reliability** above the report should be about **0.92169 (92.169%)**.
+3. Set link 1's probability to `0` and click **Analyze** again. It should be **0**, because the graph has no other path from node 1 to node 2.
+
+All three components must work for this path to work. Rapt assumes their failures are independent: one component failing does not change the chance that another fails. That lets us multiply the three working probabilities in this example.
+
+## Buttons you'll use
+
+- **Open Graph** — Load a `.i` graph. Try the bundled `ex.i` for a larger example.
+- **Apply Graph Changes** — After editing the **Graph** pane, click to validate the graph and update the probability table. Existing IDs keep their probabilities, even if a link's endpoints change. Removed IDs start at `1` if added again.
+- **Open Probabilities** — Load probabilities from a CSV. Rapt asks before replacing unsaved probability edits.
+- **Save Graph and Probabilities** — Save the current graph and probability table as a pair.
+- **Analyze** — Calculate reliability for the applied graph and the current probability values.
+- **Save Report** — Export the complete link polynomial and calculated result to a `.txt` file. Use **Cancel** to stop an export while it is writing.
 
 ## Graph and probability files
 
@@ -39,7 +51,7 @@ node,2,0.98
 link,1,0.95
 ```
 
-With those probabilities, the only path works when all three components work, so `R = 0.99 × 0.98 × 0.95 = 0.92169`.
+These are the same values used in the example above. Import accepts an optional header, blank lines, a UTF-8 byte-order mark, and spaces or tabs around fields. Labels are case-insensitive, and fields may be wrapped in double quotes. Use commas between fields and a decimal point in probabilities.
 
 - **Open Probabilities** replaces the table with the values from a CSV. Omitted values default to `1`. Rapt asks before replacing unsaved probability edits.
 - **Save Graph and Probabilities** writes the graph as `name.i` and its probabilities as `nameProb.csv` in the same folder. Opening the graph automatically loads its matching CSV when present.
@@ -51,6 +63,22 @@ The **incidence matrix** uses node IDs as rows and link IDs as columns. A link c
 The **symbolic link polynomial** assumes all nodes work. In this expression, `pN` is the working probability of link `N`. **Calculated reliability** uses both the node and link probabilities from the table, including the source and terminal. Its formula uses `N1`, `N2`, and so on for nodes, and `L1`, `L2`, and so on for links.
 
 Setting a component to `0` makes it unavailable. Setting it to `1` makes it certain to work. The numeric result can remain `1` after changing some probabilities if another source-to-terminal path is still guaranteed to work.
+
+## Build from source
+
+- Install **Visual Studio Build Tools** or **Visual Studio** with the **Desktop development with C++** workload. It provides the MSVC compiler and Windows SDK.
+- Use **CMake** with support for the Visual Studio generator below. CMake configures the build and calls the installed compiler. It does not include a compiler.
+- **Visual Studio Code** is an optional editor. You can build directly in PowerShell without it.
+
+From the Rapt folder, run these PowerShell commands.
+
+```powershell
+cmake -S . -B out/verified -G "Visual Studio 17 2022" -A x64
+cmake --build out/verified --config Release
+.\out\verified\Release\Rapt.exe
+```
+
+Visual Studio 2022 requires MSVC 14.44 or later and uses C++23 preview mode with that toolset. For Visual Studio 2026 with MSVC 14.52 or later, use `-G "Visual Studio 18 2026"` in a fresh build directory. Rapt links the MSVC runtime statically.
 
 ## Tests
 
@@ -86,3 +114,9 @@ Available cases are `sparse`, `branching`, `cyclic`, `max-chain`, `max-branching
 - `src/core.cpp` handles graph and probability files and both reliability calculations.
 - `src/windows.cpp` contains the editor, Windows file dialogs, and background analysis and export.
 - `tests/core_tests.cpp` contains the test and benchmark harness.
+
+## License
+
+Rapt is licensed under the [MIT License](LICENSE).
+
+Copyright (c) 2026 [Ivan Petkov (@ixperimental)](https://github.com/ixperimental).

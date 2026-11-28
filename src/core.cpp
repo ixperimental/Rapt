@@ -20,6 +20,31 @@ bool blank(std::string_view text)
     return text.find_first_not_of(" \t\r") == std::string_view::npos;
 }
 
+// CSV fields are plain labels or numbers, optionally wrapped in double quotes.
+std::string_view csv_field(std::string_view field)
+{
+    const auto first = field.find_first_not_of(" \t\r");
+    if (first == std::string_view::npos) {
+        return field.substr(field.size());
+    }
+    field = field.substr(first, field.find_last_not_of(" \t\r") - first + 1);
+    if (field.size() >= 2 && field.front() == '"' && field.back() == '"') {
+        field.remove_prefix(1);
+        field.remove_suffix(1);
+    }
+    return field;
+}
+
+bool csv_label(std::string_view field, std::string_view lowercase)
+{
+    return std::ranges::equal(field, lowercase, [](char actual, char expected) {
+        if (actual >= 'A' && actual <= 'Z') {
+            actual = static_cast<char>(actual - 'A' + 'a');
+        }
+        return actual == expected;
+    });
+}
+
 template<std::size_t Count>
 bool fields(std::string_view line, std::array<int, Count>& values)
 {
@@ -149,26 +174,40 @@ std::expected<Probabilities, std::string> read_probabilities(std::istream& input
     std::array<bool, max_nodes> seen_nodes{};
     std::array<bool, max_links> seen_links{};
     std::size_t number = 0;
+    bool first_record = true;
     for (std::string line; std::getline(input, line);) {
         ++number;
-        if (!line.empty() && line.back() == '\r') {
-            line.pop_back();
+        std::string_view record(line);
+        if (number == 1 && record.starts_with("\xEF\xBB\xBF")) {
+            record.remove_prefix(3);
         }
-        if (blank(line) || (number == 1 && line == "type,id,probability")) {
+        if (blank(record)) {
             continue;
         }
-        const auto first = line.find(',');
-        const auto second = first == std::string::npos ? first : line.find(',', first + 1);
-        const auto type = line.substr(0, first);
-        if (second == std::string::npos || (type != "node" && type != "link")) {
+        const auto first = record.find(',');
+        const auto second = first == std::string_view::npos ? first : record.find(',', first + 1);
+        if (second == std::string_view::npos || record.find(',', second + 1) != std::string_view::npos) {
+            return input_error(number, "Expected three comma-separated fields: type, ID, probability.");
+        }
+        const auto type = csv_field(record.substr(0, first));
+        const auto id_field = csv_field(record.substr(first + 1, second - first - 1));
+        const auto probability_field = csv_field(record.substr(second + 1));
+        const bool is_header = first_record && csv_label(type, "type") &&
+                               csv_label(id_field, "id") && csv_label(probability_field, "probability");
+        first_record = false;
+        if (is_header) {
+            continue;
+        }
+        const bool node = csv_label(type, "node");
+        if (!node && !csv_label(type, "link")) {
             return input_error(number, "Expected node,ID,probability or link,ID,probability.");
         }
-        auto& values = type == "node" ? result.nodes : result.links;
-        auto* seen = type == "node" ? seen_nodes.data() : seen_links.data();
-        const auto* data = line.data();
+        auto& values = node ? result.nodes : result.links;
+        auto* seen = node ? seen_nodes.data() : seen_links.data();
         int id{};
-        const auto [id_end, id_error] = std::from_chars(data + first + 1, data + second, id);
-        if (id_error != std::errc{} || id_end != data + second || id < 1 ||
+        const auto* id_limit = id_field.data() + id_field.size();
+        const auto [id_end, id_error] = std::from_chars(id_field.data(), id_limit, id);
+        if (id_error != std::errc{} || id_end != id_limit || id < 1 ||
             static_cast<std::size_t>(id) > values.size()) {
             return input_error(number, "ID does not match a component in the graph.");
         }
@@ -176,8 +215,8 @@ std::expected<Probabilities, std::string> read_probabilities(std::istream& input
             return input_error(number, "Duplicate component probability.");
         }
         double value{};
-        const auto* end = data + line.size();
-        const auto [value_end, value_error] = std::from_chars(data + second + 1, end, value);
+        const auto* end = probability_field.data() + probability_field.size();
+        const auto [value_end, value_error] = std::from_chars(probability_field.data(), end, value);
         if (value_error != std::errc{} || value_end != end || !std::isfinite(value) || value < 0 || value > 1) {
             return input_error(number, "Probability must be a decimal from 0 to 1.");
         }

@@ -156,7 +156,13 @@ void test_numeric_reliability()
     check(sparse_result && *sparse_result == 0.8, "link probabilities shifted when a link was omitted");
     const auto same_endpoint = rapt::evaluate_reliability({1, {}}, {{0.4}, {}});
     check(same_endpoint && *same_endpoint == 0.4, "single node counted more than once");
-    std::istringstream duplicate("link,2,0.8\nlink,2,0.9\n");
+    std::istringstream formatted("\xEF\xBB\xBF\r\n \t\r\n \"Type\" , ID , Probability \r\n"
+                                 "  NODE , \"1\" , \"0.7\" \r\n\tLiNk , 2 , 0.8\t\r\n");
+    const auto formatted_values = rapt::read_probabilities(formatted, *graph);
+    check(formatted_values && formatted_values->nodes == std::vector<double>{0.7, 1, 1} &&
+          formatted_values->links == std::vector<double>{1, 0.8, 1},
+          "common CSV formatting was rejected or changed the probabilities");
+    std::istringstream duplicate("link,2,0.8\n LINK , \"2\",0.9\n");
     check(!rapt::read_probabilities(duplicate, *graph), "duplicate probability accepted");
     std::istringstream invalid("node,1,nan\n");
     check(!rapt::read_probabilities(invalid, *graph), "nonfinite probability accepted");
