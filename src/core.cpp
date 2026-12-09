@@ -99,9 +99,8 @@ bool validate_link(const Link& link, const Graph& graph, std::array<bool, max_li
 
 void write_decimal(std::ostream& output, double value)
 {
-    std::array<char, 32> buffer{};
-    const auto end = std::to_chars(buffer.data(), buffer.data() + buffer.size(), value).ptr;
-    output.write(buffer.data(), end - buffer.data());
+    const std::string text = decimal_string(value);
+    output.write(text.data(), static_cast<std::streamsize>(text.size()));
 }
 
 std::unexpected<std::string> input_error(std::size_t line, std::string_view message)
@@ -110,6 +109,13 @@ std::unexpected<std::string> input_error(std::size_t line, std::string_view mess
 }
 
 } // namespace
+
+std::string decimal_string(double value)
+{
+    std::array<char, 32> buffer{};
+    const auto end = std::to_chars(buffer.data(), buffer.data() + buffer.size(), value).ptr;
+    return {buffer.data(), end};
+}
 
 std::expected<Graph, std::string> read_graph(std::istream& input)
 {

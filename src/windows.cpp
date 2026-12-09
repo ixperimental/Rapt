@@ -65,9 +65,11 @@ std::optional<Path> choose_file(HWND owner, REFCLSID clsid, const COMDLG_FILTERS
     if (SUCCEEDED(status)) {
         status = dialog->SetDefaultExtension(extension);
     }
-    if (SUCCEEDED(status)) {
-        status = dialog->Show(owner);
+    if (FAILED(status)) {
+        show_error(owner, L"Windows could not open the file picker.");
+        return std::nullopt;
     }
+    status = dialog->Show(owner);
     if (status == HRESULT_FROM_WIN32(ERROR_CANCELLED)) {
         return std::nullopt;
     }
@@ -219,13 +221,6 @@ std::string editor_text(HWND editor)
     return text;
 }
 
-std::string decimal(double value)
-{
-    std::array<char, 32> buffer{};
-    const auto end = std::to_chars(buffer.data(), buffer.data() + buffer.size(), value).ptr;
-    return {buffer.data(), end};
-}
-
 class App {
 public:
     static LRESULT CALLBACK window_proc(HWND window, UINT message, WPARAM wparam, LPARAM lparam)
@@ -292,6 +287,17 @@ private:
         case WM_GETMINMAXINFO: {
             auto* sizing = reinterpret_cast<MINMAXINFO*>(lparam);
             sizing->ptMinTrackSize = {scale(860), scale(380)};
+            return 0;
+        }
+        case WM_DPICHANGED: {
+            // Per-monitor-v2 awareness: rescale fonts, then let the MoveWindow
+            // trigger WM_SIZE and lay every control out at the new DPI.
+            dpi_ = HIWORD(wparam);
+            recreate_fonts();
+            const auto* suggested = reinterpret_cast<const RECT*>(lparam);
+            MoveWindow(window_, suggested->left, suggested->top,
+                       suggested->right - suggested->left,
+                       suggested->bottom - suggested->top, TRUE);
             return 0;
         }
         case WM_COMMAND:
@@ -419,6 +425,21 @@ private:
         link_values_.fill(1.0);
         graph_ = rapt::Graph{2, {{1, 1, 2}}};
         sync_probability_rows(*graph_);
+        recreate_fonts();
+        SendMessageW(progress_, PBM_SETRANGE32, 0, 100);
+        loading_ = false;
+        update_buttons();
+        return true;
+    }
+
+    void recreate_fonts()
+    {
+        if (heading_font_) {
+            DeleteObject(heading_font_);
+        }
+        if (report_font_) {
+            DeleteObject(report_font_);
+        }
         heading_font_ = CreateFontW(-scale(20), 0, 0, 0, FW_BOLD, FALSE, FALSE, FALSE,
                                     DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS,
                                     CLEARTYPE_QUALITY, DEFAULT_PITCH, L"Segoe UI");
@@ -435,10 +456,6 @@ private:
                 SendMessageW(editor, WM_SETFONT, reinterpret_cast<WPARAM>(report_font_), 0);
             }
         }
-        SendMessageW(progress_, PBM_SETRANGE32, 0, 100);
-        loading_ = false;
-        update_buttons();
-        return true;
     }
 
     int scale(int value) const
@@ -549,18 +566,26 @@ private:
             text.reserve(wide.size());
             for (const auto ch : wide) {
                 if (ch > 127) {
-                    SetWindowTextW(status_, L"Enter a decimal probability between 0 and 1.");
+                    SetWindowTextW(status_, L"Use plain ASCII characters for the probability.");
                     return FALSE;
                 }
                 text.push_back(static_cast<char>(ch));
             }
             double value{};
             const auto [end, error] = std::from_chars(text.data(), text.data() + text.size(), value);
-            if (error != std::errc{} || end != text.data() + text.size() ||
-                !std::isfinite(value) || value < 0 || value > 1) {
-                SetWindowTextW(status_, L"Enter a decimal probability between 0 and 1.");
+            if (error != std::errc{} || end != text.data() + text.size() || !std::isfinite(value)) {
+                SetWindowTextW(status_,
+                    L"Enter a decimal probability between 0 and 1, for example 0.5 or 1e-3.");
                 return FALSE;
             }
+            if (value < 0 || value > 1) {
+                SetWindowTextW(status_, L"The probability must be between 0 and 1.");
+                return FALSE;
+            }
+            // Returning FALSE keeps the control from storing the typed text; store
+            // the normalized shortest form instead.
+            auto normalized = as_wide(rapt::decimal_string(value));
+            ListView_SetItemText(probability_table_, edit.iItem, 0, normalized.data());
             auto& current = probability_at(edit.iItem);
             if (current != value) {
                 current = value;
@@ -568,7 +593,7 @@ private:
                 inputs_changed();
                 SetWindowTextW(status_, L"Probability updated");
             }
-            return TRUE;
+            return FALSE;
         }
         default:
             return 0;
@@ -608,7 +633,7 @@ private:
             LVITEMW item{};
             item.mask = LVIF_TEXT;
             item.iItem = row;
-            auto probability = as_wide(decimal(probability_at(row)));
+            auto probability = as_wide(rapt::decimal_string(probability_at(row)));
             item.pszText = probability.data();
             ListView_InsertItem(probability_table_, &item);
             auto id = std::to_wstring(node ? row + 1 : row - visible_nodes_ + 1);
@@ -902,7 +927,7 @@ private:
         } else {
             reliability_ = pending_reliability_;
             report_current_ = true;
-            const auto summary = L"Calculated reliability: R = " + as_wide(decimal(reliability_));
+            const auto summary = L"Calculated reliability: R = " + as_wide(rapt::decimal_string(reliability_));
             SetWindowTextW(reliability_summary_, summary.c_str());
             SetWindowTextW(report_, pending_preview_.c_str());
             SendMessageW(report_, EM_SETSEL, 0, 0);
@@ -1049,7 +1074,9 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int show)
         show_error(nullptr, L"Windows could not initialize the file dialogs.");
         return 1;
     }
-    SetProcessDPIAware();
+    if (!SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2)) {
+        SetProcessDPIAware();
+    }
     INITCOMMONCONTROLSEX controls{sizeof(controls), ICC_PROGRESS_CLASS | ICC_LISTVIEW_CLASSES};
     InitCommonControlsEx(&controls);
     App app;

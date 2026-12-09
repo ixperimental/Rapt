@@ -51,6 +51,8 @@ using Progress = std::function<void(int)>;
 
 std::expected<Graph, std::string> read_graph(std::istream& input);
 void write_graph(std::ostream& output, const Graph& graph);
+// Shortest round-trip decimal form of a value (std::to_chars).
+std::string decimal_string(double value);
 // Use with a valid graph when no probability file was supplied.
 Probabilities default_probabilities(const Graph& graph);
 std::expected<Probabilities, std::string> read_probabilities(std::istream& input, const Graph& graph);
